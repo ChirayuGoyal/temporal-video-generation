@@ -1,0 +1,120 @@
+services:
+  # Temporal still needs its own SQL store; UVG app state is local files under ./data
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: uvg
+      POSTGRES_PASSWORD: uvg
+      POSTGRES_DB: temporal
+    ports:
+      - "5432:5432"
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U uvg"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  temporal:
+    image: temporalio/auto-setup:1.25.2
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      DB: postgres12
+      DB_PORT: 5432
+      POSTGRES_USER: uvg
+      POSTGRES_PWD: uvg
+      POSTGRES_SEEDS: postgres
+      DBNAME: temporal
+      VISIBILITY_DBNAME: temporal_visibility
+      DYNAMIC_CONFIG_FILE_PATH: config/dynamicconfig/development-sql.yaml
+    ports:
+      - "7233:7233"
+    volumes:
+      - ./deploy/temporal/dynamicconfig:/etc/temporal/config/dynamicconfig
+
+  temporal-ui:
+    image: temporalio/ui:2.31.2
+    depends_on:
+      - temporal
+    environment:
+      TEMPORAL_ADDRESS: temporal:7233
+      TEMPORAL_CORS_ORIGINS: "*"
+    ports:
+      - "8080:8080"
+
+  api:
+    build:
+      context: .
+      dockerfile: deploy/Dockerfile.api
+    env_file:
+      - .env
+    environment:
+      UVG_TEMPORAL_HOST: temporal:7233
+      UVG_DATA_DIR: /app/data
+      UVG_FORCE_LOCAL_STORAGE: "true"
+      UVG_MODELS_CONFIG: /app/configs/models.yaml
+      UVG_GENERATION_CONFIG: /app/configs/generation.yaml
+      UVG_CONFIG_ROOT: /app
+      UVG_DEFAULT_MODEL: ${UVG_DEFAULT_MODEL:-cosmos3_super}
+      UVG_DRY_RUN: ${UVG_DRY_RUN:-false}
+      UVG_COSMOS_BASE_URL: ${UVG_COSMOS_BASE_URL:-http://host.docker.internal:8001}
+      UVG_NEMOTRON_BASE_URL: ${UVG_NEMOTRON_BASE_URL:-http://host.docker.internal:8002/v1}
+      UVG_QWEN_VL_BASE_URL: ${UVG_QWEN_VL_BASE_URL:-http://host.docker.internal:8003/v1}
+      UVG_NEMOTRON_MODEL: ${UVG_NEMOTRON_MODEL:-nemotron-omni-30b-a3b}
+      UVG_QWEN_VL_MODEL: ${UVG_QWEN_VL_MODEL:-qwen-vl-8b}
+    ports:
+      - "8000:8000"
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    depends_on:
+      temporal:
+        condition: service_started
+    volumes:
+      - ./configs:/app/configs:ro
+      - ./data:/app/data
+
+  worker:
+    build:
+      context: .
+      dockerfile: deploy/Dockerfile.worker
+    env_file:
+      - .env
+    environment:
+      UVG_TEMPORAL_HOST: temporal:7233
+      UVG_DATA_DIR: /app/data
+      UVG_FORCE_LOCAL_STORAGE: "true"
+      UVG_MODELS_CONFIG: /app/configs/models.yaml
+      UVG_GENERATION_CONFIG: /app/configs/generation.yaml
+      UVG_CONFIG_ROOT: /app
+      UVG_DEFAULT_MODEL: ${UVG_DEFAULT_MODEL:-cosmos3_super}
+      UVG_DRY_RUN: ${UVG_DRY_RUN:-false}
+      UVG_COSMOS_BASE_URL: ${UVG_COSMOS_BASE_URL:-http://host.docker.internal:8001}
+      UVG_NEMOTRON_BASE_URL: ${UVG_NEMOTRON_BASE_URL:-http://host.docker.internal:8002/v1}
+      UVG_QWEN_VL_BASE_URL: ${UVG_QWEN_VL_BASE_URL:-http://host.docker.internal:8003/v1}
+      UVG_NEMOTRON_MODEL: ${UVG_NEMOTRON_MODEL:-nemotron-omni-30b-a3b}
+      UVG_QWEN_VL_MODEL: ${UVG_QWEN_VL_MODEL:-qwen-vl-8b}
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    depends_on:
+      temporal:
+        condition: service_started
+    volumes:
+      - ./configs:/app/configs:ro
+      - ./data:/app/data
+
+  web:
+    build:
+      context: ./apps/web
+      dockerfile: Dockerfile
+      args:
+        VITE_API_BASE: ""
+    ports:
+      - "5173:80"
+    depends_on:
+      - api
+
+volumes:
+  postgres_data:

@@ -1,0 +1,55 @@
+generation:
+  segment:
+    strategy: agentic  # agentic (default) | adaptive | fixed
+    duration_seconds: null  # null = use model max_duration
+    overlap_frames: 8
+    min_duration_seconds: 2.0
+    max_duration_seconds: 5.0
+
+  continuity:
+    mode: first_frame_plus_state  # StateAgent: last frame + world state
+    extract_last_frame: true
+    state_notes: true
+    closed_loop: true  # CoTriSyGen: observe → memory → refine next prompt
+
+  repair:
+    enabled: true
+    max_attempts: 3
+    k_seed_search: 2
+    fail_threshold_lpips: 0.45
+
+  evaluation:
+    enabled: true
+    check_file_exists: true
+    check_min_duration_ratio: 0.5
+    boundary_lpips: false
+    use_qwen_vl: true
+
+  planning:
+    use_nemotron: true
+    agentic: true
+    fallback_to_fixed: true
+    self_validate: true
+
+  assembly:
+    method: crossfade
+    crossfade_frames: 6
+    output_codec: libx264
+    output_pix_fmt: yuv420p
+
+  budget:
+    warn_cost_usd: 50.0
+    max_cost_usd: 500.0
+    retry_overhead_ratio: 0.1
+
+execution:
+  max_parallel_segments: 2  # parallel independent scenes only
+  max_parallel_per_scene: 1
+  activity_timeout_seconds: 900
+  heartbeat_seconds: 30
+
+storage:
+  backend: local
+  bucket: uvg-artifacts
+  prefix: jobs
+  retention_days: 14

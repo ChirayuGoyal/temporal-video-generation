@@ -1,0 +1,72 @@
+models:
+  mock:
+    provider: mock
+    endpoint: mock://generate
+    modes: [t2v, i2v]
+    max_frames: 120
+    fps: 24
+    max_duration: 5.0
+    concurrency: 8
+    cost_per_call: 0.0
+    resolution: "720p"
+    notes: "Deterministic adapter for dry-runs"
+
+  cosmos3_super:
+    provider: cosmos
+    endpoint: /v1/infer
+    modes: [t2v, i2v]
+    max_frames: 121
+    fps: 24
+    max_duration: 5.0
+    concurrency: 1
+    cost_per_call: 0.0
+    resolution: "720p"
+    notes: "NVIDIA Cosmos 3 Super (32B) via NIM POST /v1/infer — primary video generator"
+
+  # Kept for optional cloud fallback
+  wan2.1_t2v:
+    provider: fal
+    endpoint: fal-ai/wan-t2v
+    modes: [t2v]
+    max_frames: 81
+    fps: 16
+    max_duration: 5.0
+    concurrency: 4
+    cost_per_call: 0.40
+    resolution: "720p"
+    notes: "Optional Fal fallback"
+
+  wan2.1_i2v:
+    provider: fal
+    endpoint: fal-ai/wan-i2v
+    modes: [i2v]
+    max_frames: 81
+    fps: 16
+    max_duration: 5.0
+    concurrency: 4
+    cost_per_call: 0.40
+    resolution: "720p"
+    notes: "Optional Fal fallback I2V"
+
+defaults:
+  t2v_model: cosmos3_super
+  i2v_model: cosmos3_super
+  dry_run_model: mock
+  planner_model: nemotron_omni_30b_a3b
+  reasoner_model: qwen_vl_8b
+
+# OpenAI-compatible LLM / VLM services (not segment generators)
+services:
+  nemotron_omni_30b_a3b:
+    role: planner
+    provider: openai_compatible
+    base_url_env: UVG_NEMOTRON_BASE_URL
+    model_env: UVG_NEMOTRON_MODEL
+    notes: "Nemotron Omni 30B-A3B — scene/shot planning + state notes"
+
+  qwen_vl_8b:
+    role: video_reasoner
+    provider: openai_compatible
+    base_url_env: UVG_QWEN_VL_BASE_URL
+    model_env: UVG_QWEN_VL_MODEL
+    notes: "Qwen VL 8B — segment continuity / prompt adherence checks"
