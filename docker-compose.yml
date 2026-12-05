@@ -1,5 +1,4 @@
 services:
-  # Temporal still needs its own SQL store; UVG app state is local files under ./data
   postgres:
     image: postgres:16-alpine
     environment:
@@ -49,22 +48,8 @@ services:
     build:
       context: .
       dockerfile: deploy/Dockerfile.api
-    env_file:
-      - .env
     environment:
-      UVG_TEMPORAL_HOST: temporal:7233
-      UVG_DATA_DIR: /app/data
-      UVG_FORCE_LOCAL_STORAGE: "true"
-      UVG_MODELS_CONFIG: /app/configs/models.yaml
-      UVG_GENERATION_CONFIG: /app/configs/generation.yaml
-      UVG_CONFIG_ROOT: /app
-      UVG_DEFAULT_MODEL: ${UVG_DEFAULT_MODEL:-cosmos3_super}
-      UVG_DRY_RUN: ${UVG_DRY_RUN:-false}
-      UVG_COSMOS_BASE_URL: ${UVG_COSMOS_BASE_URL:-http://host.docker.internal:8001}
-      UVG_NEMOTRON_BASE_URL: ${UVG_NEMOTRON_BASE_URL:-http://host.docker.internal:8002/v1}
-      UVG_QWEN_VL_BASE_URL: ${UVG_QWEN_VL_BASE_URL:-http://host.docker.internal:8003/v1}
-      UVG_NEMOTRON_MODEL: ${UVG_NEMOTRON_MODEL:-nemotron-omni-30b-a3b}
-      UVG_QWEN_VL_MODEL: ${UVG_QWEN_VL_MODEL:-qwen-vl-8b}
+      UVG_CONFIG_JSON: /app/config.json
     ports:
       - "8000:8000"
     extra_hosts:
@@ -73,6 +58,7 @@ services:
       temporal:
         condition: service_started
     volumes:
+      - ./config.json:/app/config.json:ro
       - ./configs:/app/configs:ro
       - ./data:/app/data
 
@@ -80,28 +66,15 @@ services:
     build:
       context: .
       dockerfile: deploy/Dockerfile.worker
-    env_file:
-      - .env
     environment:
-      UVG_TEMPORAL_HOST: temporal:7233
-      UVG_DATA_DIR: /app/data
-      UVG_FORCE_LOCAL_STORAGE: "true"
-      UVG_MODELS_CONFIG: /app/configs/models.yaml
-      UVG_GENERATION_CONFIG: /app/configs/generation.yaml
-      UVG_CONFIG_ROOT: /app
-      UVG_DEFAULT_MODEL: ${UVG_DEFAULT_MODEL:-cosmos3_super}
-      UVG_DRY_RUN: ${UVG_DRY_RUN:-false}
-      UVG_COSMOS_BASE_URL: ${UVG_COSMOS_BASE_URL:-http://host.docker.internal:8001}
-      UVG_NEMOTRON_BASE_URL: ${UVG_NEMOTRON_BASE_URL:-http://host.docker.internal:8002/v1}
-      UVG_QWEN_VL_BASE_URL: ${UVG_QWEN_VL_BASE_URL:-http://host.docker.internal:8003/v1}
-      UVG_NEMOTRON_MODEL: ${UVG_NEMOTRON_MODEL:-nemotron-omni-30b-a3b}
-      UVG_QWEN_VL_MODEL: ${UVG_QWEN_VL_MODEL:-qwen-vl-8b}
+      UVG_CONFIG_JSON: /app/config.json
     extra_hosts:
       - "host.docker.internal:host-gateway"
     depends_on:
       temporal:
         condition: service_started
     volumes:
+      - ./config.json:/app/config.json:ro
       - ./configs:/app/configs:ro
       - ./data:/app/data
 

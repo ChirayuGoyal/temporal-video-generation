@@ -1,22 +1,36 @@
 # Universal Video Generation (UVG)
 
-Long-horizon video pipeline with **Temporal JobIDs**, local disk state (MVP), and your GPU model stack:
+Long-horizon video pipeline with **Temporal JobIDs**, local disk state, and your GPU model stack.
 
-| Role | Model | Endpoint env |
-|------|--------|--------------|
-| Video generation | **Cosmos 3 Super** | `UVG_COSMOS_BASE_URL` (NIM `/v1/infer`) |
-| Temporal planning | **Nemotron Omni 30B-A3B** | `UVG_NEMOTRON_BASE_URL` (OpenAI-compatible) |
-| Segment reasoning | **Qwen VL 8B** | `UVG_QWEN_VL_BASE_URL` (OpenAI-compatible) |
+| Role | Model | `config.json` key |
+|------|--------|-------------------|
+| Video generation | **Cosmos 3 Super** | `cosmos.base_url` |
+| Temporal planning | **Nemotron Omni 30B-A3B** | `nemotron.base_url` |
+| Segment reasoning | **Qwen VL 8B** | `qwen_vl.base_url` |
 
-App jobs + artifacts live under `./data/` (JSON + files). No MinIO / app Postgres. Temporal still uses Postgres for its own workflow history only.
+App jobs + artifacts live under `./data/`. See [REPORT.md](REPORT.md) and [ARCHITECTURE.md](ARCHITECTURE.md).
 
-See [REPORT.md](REPORT.md) and [ARCHITECTURE.md](ARCHITECTURE.md).
+## Config
+
+All runtime settings live in **[`config.json`](config.json)** (template: [`config.example.json`](config.example.json)).
+
+```bash
+cp config.example.json config.json
+# edit cosmos / nemotron / qwen_vl URLs and keys
+```
+
+For Docker Compose, use [`config.docker.json`](config.docker.json) (Temporal host + `host.docker.internal` model URLs):
+
+```bash
+cp config.docker.json config.json
+docker compose up --build -d
+```
+
+Override path with `UVG_CONFIG_JSON=/path/to/config.json` if needed.
 
 ## Server deploy
 
 ```bash
-cp .env.example .env
-# Point URLs at your Cosmos / Nemotron / Qwen servers
 mkdir -p data
 docker compose up --build -d
 ```
@@ -32,42 +46,29 @@ docker compose up --build -d
 ```bash
 curl -X POST http://<host>:8000/v1/videos \
   -H "content-type: application/json" \
-  -d '{"prompt":"A bottle on a sunlit counter","duration_seconds":10,"model_id":"cosmos3_super","strategy":"fixed"}'
+  -d '{"prompt":"A bottle on a sunlit counter","duration_seconds":10,"strategy":"agentic"}'
 ```
 
 ## Agentic planning (default)
 
-Nemotron Omni runs a **VideoGen-of-Thought** multi-step plan (outline → cinematic shots → self-validate → StateAgent world-state seed).  
-During generation, a **CoTriSyGen closed loop** runs after each segment: Qwen VL observes the end frame → Nemotron updates world memory → Nemotron rewrites the next prompt.  
-Cosmos Super generates each segment (T2V then I2V with last-frame anchors).
+Nemotron Omni runs a **VideoGen-of-Thought** multi-step plan.  
+Closed loop after each segment: Qwen VL observes → Nemotron updates world state → next prompt refined.  
+Cosmos Super generates segments (T2V then I2V).
 
-```bash
-curl -X POST http://<host>:8000/v1/videos \
-  -H "content-type: application/json" \
-  -d '{"prompt":"60s whimsical product ad","duration_seconds":60,"strategy":"agentic"}'
-```
-
-Use `"strategy":"fixed"` only to skip agentic planning.
-
-Poll: `GET /v1/videos/{job_id}` — JobID = Temporal workflow ID.  
+Poll: `GET /v1/videos/{job_id}`  
 Artifacts: `data/artifacts/jobs/<job_id>/…`  
-Job JSON: `data/jobs/<job_id>.json`
+Jobs: `data/jobs/<job_id>.json`
 
 ### Dry-run without GPUs
 
+In `config.json`:
+
+```json
+"default_model": "mock",
+"dry_run": true
 ```
-UVG_DRY_RUN=true
-UVG_DEFAULT_MODEL=mock
-```
 
-## Model wiring
+## Also
 
-1. **Cosmos 3 Super** — T2V (first segment) then I2V (continuity via last frame) through `POST {COSMOS}/v1/infer`, decode `b64_video`.
-2. **Nemotron Omni** — when `strategy=adaptive`, plans shot boundaries + prompts; falls back to fixed chunking if unreachable.
-3. **Qwen VL 8B** — after each segment, judges continuity/prompt adherence from end frames; soft-fails open if the service is down.
-
-## Config
-
-- [`configs/models.yaml`](configs/models.yaml)
-- [`configs/generation.yaml`](configs/generation.yaml)
-- [`.env.example`](.env.example)
+- [`configs/models.yaml`](configs/models.yaml) — model registry
+- [`configs/generation.yaml`](configs/generation.yaml) — chunking / continuity / repair

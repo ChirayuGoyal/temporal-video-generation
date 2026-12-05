@@ -17,9 +17,11 @@ class FalAdapter(ModelAdapter):
     provider = "fal"
 
     def __init__(self, api_key: str | None = None) -> None:
-        self.api_key = api_key or os.getenv("FAL_KEY") or os.getenv("UVG_FAL_KEY")
+        from uvg_core.settings import get_settings
+
+        self.api_key = api_key or get_settings().fal_key
         if not self.api_key:
-            raise RuntimeError("FAL_KEY is required for FalAdapter")
+            raise RuntimeError("fal_key is required in config.json for FalAdapter")
 
     async def generate(self, request: GenerateRequest) -> GenerateResult:
         try:

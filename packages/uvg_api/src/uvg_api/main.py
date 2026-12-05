@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import json
 import logging
-import os
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any
@@ -56,7 +55,7 @@ async def lifespan(app: FastAPI):
         await get_temporal()
     except Exception as exc:  # noqa: BLE001
         logger.warning("Temporal connect failed at startup: %s", exc)
-    Path(os.getenv("UVG_JOB_MIRROR_DIR", ".uvg_jobs")).mkdir(parents=True, exist_ok=True)
+    Path(get_settings().data_dir).joinpath("jobs").mkdir(parents=True, exist_ok=True)
     yield
 
 
@@ -81,7 +80,8 @@ def _new_job_id() -> str:
 
 
 def _mirror_path(job_id: str) -> Path:
-    return Path(os.getenv("UVG_JOB_MIRROR_DIR", ".uvg_jobs")) / f"{job_id}.json"
+    settings = get_settings()
+    return Path(settings.data_dir) / "jobs" / f"{job_id}.json"
 
 
 def _read_mirror(job_id: str) -> dict[str, Any] | None:

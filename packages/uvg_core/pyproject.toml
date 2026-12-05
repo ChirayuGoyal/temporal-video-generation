@@ -9,7 +9,6 @@ description = "Core IR, planner, continuity, evaluation, and assembly for UVG"
 requires-python = ">=3.11"
 dependencies = [
   "pydantic>=2.7",
-  "pydantic-settings>=2.4",
   "pyyaml>=6.0",
   "pillow>=10.0",
   "httpx>=0.27",

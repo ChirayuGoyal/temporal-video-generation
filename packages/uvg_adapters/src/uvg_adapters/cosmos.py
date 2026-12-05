@@ -19,8 +19,11 @@ class CosmosAdapter(ModelAdapter):
     provider = "cosmos"
 
     def __init__(self, base_url: str | None = None, api_key: str | None = None) -> None:
-        self.base_url = (base_url or os.getenv("UVG_COSMOS_BASE_URL") or "http://localhost:8001").rstrip("/")
-        self.api_key = api_key or os.getenv("UVG_COSMOS_API_KEY") or os.getenv("NGC_API_KEY")
+        from uvg_core.settings import get_settings
+
+        settings = get_settings()
+        self.base_url = (base_url or settings.cosmos_base_url or "http://localhost:8001").rstrip("/")
+        self.api_key = api_key if api_key is not None else settings.cosmos_api_key
 
     async def generate(self, request: GenerateRequest) -> GenerateResult:
         endpoint = request.endpoint if request.endpoint.startswith("http") else f"{self.base_url}{request.endpoint}"

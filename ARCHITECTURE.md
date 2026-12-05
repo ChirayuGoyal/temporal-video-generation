@@ -22,6 +22,8 @@ User Intent
   → Assemble (local ffmpeg) → data/artifacts
 ```
 
+All runtime settings live in **config.json** (not `.env`).
+
 ## Storage (MVP)
 
 - Jobs: `data/jobs/<job_id>.json`

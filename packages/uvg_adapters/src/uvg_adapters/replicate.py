@@ -17,9 +17,11 @@ class ReplicateAdapter(ModelAdapter):
     provider = "replicate"
 
     def __init__(self, api_token: str | None = None) -> None:
-        self.api_token = api_token or os.getenv("REPLICATE_API_TOKEN") or os.getenv("UVG_REPLICATE_API_TOKEN")
+        from uvg_core.settings import get_settings
+
+        self.api_token = api_token or get_settings().replicate_api_token
         if not self.api_token:
-            raise RuntimeError("REPLICATE_API_TOKEN is required for ReplicateAdapter")
+            raise RuntimeError("replicate_api_token is required in config.json for ReplicateAdapter")
 
     async def generate(self, request: GenerateRequest) -> GenerateResult:
         # Minimal REST client to avoid hard dependency on replicate SDK versioning

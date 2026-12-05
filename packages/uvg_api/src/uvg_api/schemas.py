@@ -19,7 +19,7 @@ class CreateVideoRequest(BaseModel):
     seed: int | None = None
     callback_url: str | None = None
     max_cost_usd: float | None = None
-    dry_run: bool | None = None  # None = use server UVG_DRY_RUN
+    dry_run: bool | None = None  # None = use config.json dry_run
 
 
 class CreateVideoResponse(BaseModel):

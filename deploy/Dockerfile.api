@@ -10,6 +10,8 @@ COPY packages/uvg_worker ./packages/uvg_worker
 COPY packages/uvg_api ./packages/uvg_api
 COPY packages/uvg_sdk ./packages/uvg_sdk
 COPY configs ./configs
+COPY config.json ./config.json
+COPY config.example.json ./config.example.json
 COPY README.md ./
 
 RUN pip install --no-cache-dir \
@@ -21,8 +23,6 @@ RUN pip install --no-cache-dir \
   && mkdir -p /app/data/jobs /app/data/artifacts
 
 ENV PYTHONUNBUFFERED=1
-ENV UVG_CONFIG_ROOT=/app
-ENV UVG_DATA_DIR=/app/data
-ENV UVG_FORCE_LOCAL_STORAGE=true
+ENV UVG_CONFIG_JSON=/app/config.json
 EXPOSE 8000
 CMD ["uvicorn", "uvg_api.main:app", "--host", "0.0.0.0", "--port", "8000"]
