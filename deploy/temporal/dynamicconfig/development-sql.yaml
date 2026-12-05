@@ -1,0 +1,8 @@
+limit:
+  - value:
+      countConfig:
+        maxCount: 10000
+    constraints: {}
+system.forceSearchAttributesCacheRefreshOnRead:
+  - value: true
+    constraints: {}

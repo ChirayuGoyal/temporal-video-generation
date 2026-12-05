@@ -1,0 +1,245 @@
+# Universal Video Generation Framework
+
+A truly universal video generation system must orchestrate model calls and continuity explicitly, since *no single model can generate an arbitrarily long video in one shot*. For example, Chen et al. observe that current video models “noticeably deteriorate” in quality when naively extended from short clips (5s) to longer durations. The CineDance-1M benchmark illustrates this: a 92-second clip is cut into ~24 separate shots.  These cinematic-level shot boundaries (multiple per short video) imply that a planner cannot treat the entire request as one chunk. Instead, the execution graph must be flexible: segments within a single scene form a sequential chain (with continuity state passing along), while *independent scenes or storylines can be generated in parallel*.  For instance, Jiang et al. note that in simple scenarios “segments can often be generated independently” and only stitched together afterwards.  Thus the framework should allow branching and parallel work wherever continuity constraints permit, not assume a purely linear pipeline.  
+
+## 2. Temporal Execution Unit
+
+The fundamental *generation unit* is the contiguous clip produced by one model invocation, which we call a **generation segment**. Its definition may vary: it could be a fixed number of frames (e.g. the model’s context window of 100–150 frames) or a fixed duration (e.g. 5–10 seconds). It could also align with narrative units (e.g. one shot or action) or be keyframe-anchored. In practice, most systems break video into segments at or below the model’s limit. For example, DreaMontage partitions a target video into latent-space segments using a sliding window. VideoGen-of-Thought likewise treats each shot as a series of fixed-length sub-intervals, conditioning on start/end frames (keyframes). Some frameworks even allow *latent* segmentation: FlowLong uses overlapping latent windows and blends them with Tweedie-matching.  In general, the “best” unit depends on the model and content: fixed-window segments are simplest, but aligning segments to shot boundaries or keyframe events can improve coherence. We therefore adopt the abstract **Generation Segment**: a variable-duration clip (with possible overlap) that the model executes in one go. In summary, the framework treats each segment as one execution unit, independent of user-level shots or scenes, but flexible enough to adapt segment boundaries to scene cuts or keyframes as needed.  
+
+## 3. Arbitrary-Length Video
+
+To handle requests of any length (e.g. 60s, 300s, 1800s), the framework decomposes the video into multiple segments **plus continuity management**. In effect: 
+
+```
+Long Video = ∑(Generation Segments) + state continuity between segments + assembly of segments 
+``` 
+
+For instance, a 60-second request with a 5s-capable model implies on the order of 12 segments.  Park *et al.* demonstrate this in FlowLong: their method can “generate videos several times longer than the native window length” by chaining together overlapping windows.  In practical terms, the planner estimates the number of segments needed (e.g. 60s/5s≈12), then arranges for those calls and stitches the outputs.  The framework must then join these segments smoothly (see below) rather than output disjoint clips. Importantly, the user API remains simple (e.g. `generate_video(duration=300s)`); the segmentation, scheduling, and assembly occur entirely inside the system.  
+
+## 4. Avoid Naive Concatenation
+
+Simply generating Clip1, Clip2, Clip3 and concatenating them produces glaring discontinuities.  Typical failures include **identity or style drift**, abrupt scene or lighting changes, and motion breaks.  For example, Chen *et al.* note that even a model that handles each shot plausibly can “still struggle with cross-shot entity consistency” – characters or objects may suddenly change appearance or position when one segment ends and the next begins.  EmergentMind similarly warns that concatenating frame groups without overlap leads to “stiff jumps” in motion between segments.  In practice, one sees artifacts like object teleportation (a character abruptly reappears elsewhere), camera angle flips, flickering illumination, or even physics inconsistencies between the last frame of one clip and the first of the next.  DreaMontage explicitly adds a “Abrupt Cuts” discriminator during training to penalize such discontinuities.  To avoid these problems, the framework must **carry state across segments** (see below) rather than treat each as an independent image sequence.  
+
+## 5. Temporal Dependency Graph
+
+We model generation as a directed acyclic graph (DAG) of segment tasks. Each segment node depends on specific state outputs (anchors) from its predecessor. For example:  
+
+- *Sequential dependencies:*  Within one scene or shot, segment $N$ must complete before $N+1$ starts, passing along continuity (last-frame and latent state).  DreaMontage formalizes this: each segment $s_n$ is generated by `Generate(τ(s_{n-1}), C_n, prompt)`, where τ($s_{n-1}$) is the tail latent of the previous segment. Similarly, InfiniteTalk conditions each chunk on the last few frames from the prior chunk to propagate motion. We represent these as directed edges in the DAG carrying the “final state” of $N$ into $N+1$.  
+
+- *Parallelizable work:*  Entire scenes or shots that share no continuity can be branches in the graph.  For example, if Scene A and Scene B are unrelated, their segments have no cross-dependencies and can run concurrently.  LoViC notes that in simple settings, segments can be generated independently and later stitched with minimal coherence loss. In the DAG, this appears as separate chains (one chain per scene or shot).  
+
+The framework explicitly encodes these dependencies: each segment node lists the state anchors it requires (e.g. final frame, character IDs) and the segments it enables. This DAG guides scheduling: nodes with no unmet dependencies can be launched immediately (up to concurrency limits), while others wait for their inputs.  
+
+## 6. Configurable Chunking Strategy
+
+Segmentation should not be hard-coded.  The framework must allow both fixed and adaptive strategies. In a *fixed* strategy, segments have constant duration (e.g. 5s with 8-frame overlap) regardless of content. In an *adaptive* strategy, the planner adjusts segment length based on context. For example, LoViC observes that “the appropriate context length is task-dependent”: static scenes or slow-motion events can afford longer segments, while action-packed shots may require shorter segments or extra overlap to maintain detail.  The planner could use heuristics or learned rules: e.g. end a segment at an action boundary, dialogue break, camera cut, or when motion complexity spikes. If keyframes are provided, segments should adapt to fit between keyframes. GPU availability or model quality could also influence chunk size.  In practice, the framework might support config like: 
+
+```yaml
+generation:
+  segment:
+    strategy: fixed           # or 'adaptive'
+    duration_seconds: 5      # used if fixed
+    overlap_frames: 8
+``` 
+
+Under *adaptive* mode, the planner might analyze the script or preliminary renders to pick cut points (similar to scene-detection in editing). Overall, research suggests this flexibility is beneficial: LoViC’s context-compression approach effectively adapts the model’s window to content on-the-fly, and cinematic editing practice shows cutting at semantic events yields coherence.  
+
+## 7. Model-Specific Frame Limits
+
+Each video model has its own temporal capacity (e.g. max frames or seconds). The framework should **query a model registry** for these limits rather than assume them. For example, one model might list `max_frames: 121` at 24 fps (5s), while another allows `max_frames: 241` (10s) or works at 16 fps.  A planner reading these capabilities will split work accordingly.  Indeed, Park *et al.* stress that *most video diffusion models are trained on short clips*, so “generating videos significantly longer than the training length remains a fundamental challenge”. Thus, the framework must adapt to each model’s native window. For instance, if a user requests 30s and only a 5s model is available, the planner would plan 6+ segments; if a 10s model exists, it could use fewer segments with larger steps. Model limits also affect overlap: if model A’s max is 5s, it can only be overlapped up to that length. This modular querying ensures no hard-coding of values.  
+
+## 8. Temporal Execution Planner
+
+The planner converts a high-level request (e.g. “generate a 60s video about a beach”) into a structured plan of scenes, shots, and generation segments. For example, it might determine that the script implies 2 scenes (sunrise and midday), each with 3 shots. Within each shot, it would schedule segments: 
+
+```
+Requested Duration = 60s
+Model capacity = 5s
+
+→ Temporal Plan:
+Scene 1:
+  Shot 1: Segment 1 (0–5s), Segment 2 (5–10s), …
+  Shot 2: Segment 4 (15–20s), …
+Scene 2:
+  Shot 3: Segment 7 (30–35s), …
+...
+```
+
+Whether segment boundaries align with shots or other events depends on the content. If scene or shot boundaries are known (from user hints or analysis), they become natural splits. ShotPlan, for instance, takes user-specified cut timestamps and inserts “planning tokens” at those shot boundaries. Other systems may infer keyframe locations by looking for changes in the prompt or detected semantic shifts. In any case, the planner must output a sequence of segments with timings. Each segment is tagged with its predecessor (for continuity) and target time range. This temporal plan is evidence-driven: e.g. Huang *et al.* use an LLM to decompose a prompt into a shot-by-shot outline. Ultimately, the segments might align with **shots** (narrative units) or simply model windows. The planner’s role is to decide the best breakdown: shots for narrative scenes, actions for event changes, or evenly for generic footage.  
+
+## 9. Overlap Strategy
+
+To ensure smooth transitions, segments should *overlap* in time or latent space. Research suggests several effective techniques:
+
+- **Frame Overlap & Blending:**  FlowLong overlaps adjacent windows and blends the frames in the overlap region. Concretely, each sliding window shares some frames (or noise) with its neighbors, and after generation a simple interpolation (Tweedie matching) is applied on the overlap to enforce continuity. This smooths out seams by effectively averaging the shared frames’ outputs.
+
+- **Latent Overlap:**  Instead of pixels, one can overlap latent representations. DreaMontage explicitly fuses overlapping latent frames before decoding to images, which “ensures pixel-level continuity” across the boundary. In practice, the tail latent of segment $n$ is combined with the head latent of segment $n+1$ (e.g. averaging or learned fusion) prior to decoding.
+
+- **Temporal Conditioning:**  Use the last-frame (or several frames) of one segment as conditional input to the next. For example, *InfiniteTalk* feeds $\tau-1$ trailing frames into the next chunk to carry motion context. A simpler scheme is to feed only the final frame as a prompt (or append it via cross-attention) for the next segment, ensuring visual and positional alignment at the cut. Some approaches take both the first and last frame as anchors for each segment.
+
+- **Keyframe Anchoring:**  If explicit keyframes are chosen, each segment is conditioned on a start/end keyframe. VideoGen-of-Thought, for instance, encodes each keyframe and generates the in-between frames conditioned on that latent. This effectively treats the keyframes as hard anchors and fills the gap.
+
+- **Optical-flow/Feature-level alignment:**  In principle, one could explicitly align motion (e.g. by warping flow) or align high-level features across segment boundaries. While not as prominent in current works, any feasible method to match object trajectories would help. 
+
+In summary, overlapping and conditioning methods (frame or latent) are key. Empirically, simple frame overlaps with blending (FlowLong’s Tweedie) and latent-context passing (DreaMontage) have shown strong continuity. The framework should allow configurable overlap (e.g. 8–16 frames) and choose a blending strategy best suited to the model (pixel vs latent interpolation).  
+
+## 10. Continuity Anchor
+
+Each segment must output a **continuity anchor** – the state that will link it to the next segment. Possible anchor contents include:
+
+- **Final Frame(s) or Latent:**  A straightforward anchor is the last generated frame (or a stack of last few frames). This captures appearance and static scene state.  DreaMontage effectively uses the “tail latents” of the last frames as the anchor for the next segment. In latent diffusion, the final latent tensor itself can serve as an anchor without decoding to pixels.
+
+- **Multi-Frame Context:**  Passing multiple end-frames (or their latents) can encode velocity and motion cues. As noted by Yang *et al.*, using a short window (~9 frames) to convey velocity (“kinetic cues”) avoids jumps in motion. In practice, the continuity state could include the final N frames’ features to propagate momentum.
+
+- **Learned Tokens:**  Some designs insert explicit tokens as anchors. ShotPlan uses “learnable planning tokens” with temporal coordinates to mark shot transitions. These tokens, processed by the model’s attention, carry forward cross-shot cues.
+
+- **Semantic State:**  Beyond raw pixels, the anchor could include high-level descriptors. For example, a vector encoding character identity (e.g. CLIP embedding), object poses, or a scene graph snapshot would preserve semantic continuity.  (While research is emergent, one could imagine carrying an “actor ID” token to keep the same person consistent across segments.)
+
+- **Camera/Environment State:**  The anchor may store camera parameters or lighting conditions. For instance, the final camera pose (zoom, angle) and key environment features (sky color, time of day) can be explicitly fed into the next segment so backgrounds match. 
+
+- **Audio State (if relevant):**  In audio-video generation, the continuity anchor should include the last audio sample or hidden state of the audio model to ensure seamless sound.
+
+In summary, an optimal continuity anchor captures both *appearance* and *dynamics*: e.g. a combination of the final frame’s latent and motion vectors. Research examples: DreaMontage passes tail latents, InfiniteTalk passes multiple frames, and ShotPlan inserts tokens. The framework should support whatever anchor form the model best utilizes (pixel latent, hidden state, tokens, etc.).  
+
+## 11. Keyframe-Based Long-Horizon Generation
+
+An alternative long-range strategy is to pre-plan or generate keyframes and then fill in between them. In this approach, the video is viewed as a sequence of anchor frames:
+
+```
+Keyframe 1 → Segment → Keyframe 2 → Segment → Keyframe 3 → …
+```
+
+This can improve coherence by binding each segment to fixed endpoints. For example, NUWA-XL first generates sparse keyframes and then interpolates. VideoGen-of-Thought implements this: it encodes each user-specified keyframe into the latent space and conditions a video diffusion model on that latent to produce the intervening clip. The keyframes thus serve as hard constraints, and a special transition mechanism (latent reset) is applied at boundaries for smoothness. Fine-grained conditioning experiments (e.g. InfiniteTalk) also support this: sampling reference keyframes within ±1 second of each segment helps “anchor identity and background” while allowing motion. In practice, using keyframes is most viable when they can be automatically extracted (e.g. via scene/shot detection) or provided by the user. The planner can treat keyframe-driven generation as a valid strategy: first plan or generate the important frames, then generate each segment with those frames as boundary conditions. This is particularly helpful for narrative videos with defined beats.  
+
+## 12. Shot vs Generation Segment
+
+It is crucial to distinguish **creative shots** from **execution segments**. A *shot* is a continuous take in the story, often several seconds long (e.g. 10–15s), reflecting a single camera viewpoint. A generation *segment* is simply the chunk the model generates in one pass. Because model windows are short, a single shot may span multiple segments. For example, the CineDance data show ~24 shots in a 92.8s video (∼3.8s/shot average). If our model only covers 5s, each shot would be one or two segments.  Thus the hierarchy is: **Scene → Shot → Generation Segment → Frames**. The framework must not conflate them: when describing a shot to the user or artist, we speak in seconds; internally, we break it into model-duration segments.  Continuity is maintained within a shot by chaining segments; a new shot means applying any necessary scene transition.  The ShotPlan model, for instance, takes each shot as a block and generates the whole video in one diffusion pass (implicitly encoding shots via tokens), but our planner-based approach explicitly subdivides shots into smaller execution units when needed.  
+
+## 13. Scene vs Shot vs Segment Hierarchy
+
+A sensible hierarchy (informed by cinematic structure) is: **Video → Scene → Shot → Segment → Frames**. A *scene* groups one or more shots by location/time (e.g. “beach day” vs “night campfire”), whereas a *shot* is a contiguous camera take within a scene. Each shot is implemented by one or more generation segments (model windows), and segments consist of frames. In other words, scenes contain shots, shots contain segments, and segments contain frames. Evidence: the CineDance montage illustrates scenes composed of many shots. The planner should first break the video into scenes (based on changes in time/location from the script), then into shots (camera cuts), and finally into generation segments (model windows).  This mirrors film editing practice and is supported by multi-shot pipelines: e.g. Huang *et al.*’s VideoGen-of-Thought decomposes prompts into scene/shot descriptions before generation. The alternative “Video→Scene→Temporal Event→Segment” (treating each narrative beat as an event) is conceptually similar, but less standard than “Shot”. Hence we recommend Video→Scene→Shot→Segment as the framework hierarchy.  
+
+## 14. Generation Segment Scheduler
+
+Each segment is an independent job in the scheduler. A typical schedule entry might look like:
+
+- **Segment 1:** Model A, GPU 0, Priority 10, (no dependencies)  
+- **Segment 2:** Model A, GPU 1, Priority 10, (depends on Segment 1)  
+- **Segment 3:** Model B, GPU 2, Priority 8, (depends on Segment 2)  
+- *…*
+
+The scheduler respects the DAG: Segment 2 waits for Segment 1’s anchor output, Segment 3 waits for Segment 2, etc. Segments from different scenes with no dependencies can run concurrently. The scheduler also tags each job with required resources (which GPU or other hardware) and priority. For example, early segments or key narrative beats might get higher priority. If multiple models are used, each segment record notes which model to load. In practice, the scheduler may be implemented with a task queue or workflow engine; it launches ready segments (dependency-free) up to the concurrency limits, and enqueues dependent segments when their inputs arrive.  
+
+## 15. Concurrency Must Be Configurable
+
+Long videos can have many segments, so parallelization is crucial. The framework should allow configuration of concurrency limits. For example:
+
+- **Per-model concurrency:** Each model might support N parallel inferences. In config: 
+  ```yaml
+  models:
+    model_a:
+      concurrency: 4
+  ```
+  meaning at most 4 segments using model_a run at once (e.g. 4 GPUs).  
+- **Global concurrency:** A cap on total parallel segments (e.g. `max_parallel_segments: 8`).  
+- **Per-scene concurrency:** Optionally limit parallelism within one scene (to enforce some order).
+
+These interact: if model_a’s concurrency is 4 and global max is 8, you could run 4 of model_a and 4 of model_b in parallel, for example. The scheduler should enforce both.  This flexibility is important when a video has many independent scenes. As LoViC notes for simple cases, segments can be independent, so if resources permit the planner can launch them in parallel. Conversely, when segments must be sequential (due to dependency), concurrency naturally drops. The framework should honor the config strictly: e.g. never exceed the per-model concurrency even if parallel segments are ready.  
+
+## 16. Dynamic Segment Scheduling
+
+The scheduler should adjust dynamically to resource utilization. For example, it can monitor GPU memory and utilization (e.g. via NVIDIA-SMI). If current tasks are underutilizing resources (e.g. only 50% GPU load), the scheduler may launch additional ready segments (up to the limit). If utilization is very high or GPUs are near memory capacity, it can pause launching new segments until load decreases. Other constraints include CPU load (e.g. for prompt processing), storage I/O, or external API rate limits.  In essence, the scheduler acts like a feedback-driven pool: it assesses the system (GPU/CPU/network), then decides how many new segments to start. This prevents OOM crashes and balances throughput. No specific literature covers this for video generation, but it follows standard multi-task scheduling best practices: e.g. if VRAM would overflow by adding another segment job, wait. 
+
+## 17. Segment Failure
+
+Failing a segment should not doom the whole video. The framework should detect failures (e.g. GPU OOM, timeouts, or nonsensical output) and attempt localized repair. For instance: 
+
+- **Detect:** After generation, the scheduler or evaluation step flags a failure in Segment 3.  
+- **Retry:** Only Segment 3 is re-queued (perhaps with adjusted parameters: e.g. reduced resolution, different random seed, or modified prompt tokens), while preserving the validated outputs of Segments 1–2 and later segments.  
+- **Continuity Preservation:** Segments before and after remain connected: e.g. if Segment 4 had already been generated (unlikely if DAG was sequential), the anchor for Segment 4 should be updated from the new output of Segment 3.  
+
+This “localized repair” avoids re-running successful segments. It mirrors how some frameworks handle inference errors: each segment is idempotent (given the same inputs), so it can be re-generated without global restart. No specific papers outline this, but it parallels techniques in distributed computing (retry failed tasks) and video editing (splice in a fixed shot to replace a bad cut).  
+
+## 18. Segment-Level Quality Evaluation
+
+Optionally, each segment can be evaluated before proceeding. For example, after generating Segment $n$, one could run quality checks (blurriness, FID score against a reference, or a learned consistency model) and decide if it passed. The pipeline then is:
+
+```
+Generate Segment -> Evaluate Quality
+  ├─(PASS)→ Continue to next segment
+  └─(FAIL)→ Repair or regenerate this segment
+```
+
+This can catch failures or artifacts early. There is overhead, but it may improve final video quality by avoiding error propagation. For example, if an automatically computed similarity between the segment’s last frame and the next segment’s first frame (anchor) is below threshold, we can mark it as fail. Alternatively, a video-specific quality model could vet each segment. Huang *et al.* introduce metrics (face/style consistency) for multi-shot coherence, which suggests the value of checking each segment’s consistency. In practice, one might use a small detector or image-quality network. If a segment fails, it goes to the repair workflow (see above) before continuing.  
+
+## 19. Temporal Budgeting
+
+The planner should estimate the temporal and compute cost up front. A rough calculation is: 
+
+```
+Requested Duration / Model Duration = Number of Segments
+```
+
+For example, 60 s request with 5 s model → ~12 segments. Accounting for overlap (say 1/3 overlap per segment) adds extra frames (11 overlaps * 8 frames = ~88 extra frames). Additional cost factors include potential retries (e.g. 10% failure rate), multiple candidates (for diversity), upscaling (if done post-generation), and audio generation length. The planner should therefore compute:
+- **Total segments (including overlap):** e.g. 12 + (12–1)*overlap.  
+- **Number of model calls:** base segments + any retries or alternative runs.  
+- **Compute time:** model inference (e.g. 12 calls × per-call seconds), plus overhead (setup, evaluation).  
+- **Estimated cost:** if using cloud or billing, sum GPU-hours or API usage.  
+- **Latency:** maximum depth of sequential segments plus concurrency.  
+
+For instance, if each 5s segment takes ~30s to compute, 12 segments is ~360s GPU time (ignoring parallelism). The planner should warn the user of expectations (e.g. “~10 minutes on 4 GPUs”), or internally provision resources accordingly. This budgeting is more of an internal planning aid, as actual cost depends on runtime factors. The key is the framework *knows* how many segments and calls are needed and can report expected cost/latency to the user if desired.  
+
+## 20. Configurable Temporal Strategy
+
+The framework should allow multiple temporal strategies, selectable per request. Examples include:
+
+- **Fixed:** All segments equal (and possibly overlapping) lengths. Simple but ignores content. Good for uniform scenarios (e.g. static surveillance).  
+- **Adaptive:** Segment lengths vary by scene complexity. For a narrative ad, one might split at dialogue pauses or action boundaries. This is evidence-driven splitting.  
+- **Keyframe-driven:** Plan keyframes first (e.g. storyboards), then generate between them. Useful for storyboarding or when key images are known.  
+- **Shot-driven:** Align segments to cinematic shot structure. For example, end a segment at each narrative shot cut. Requires shot detection or user-provided shot timings (as in ShotPlan).  
+- **Model-native:** Use the model’s maximum duration for each segment (essentially fixed by the model limit). This is the baseline strategy (no extra planning).  
+
+Different video types benefit from different strategies. Short continuous camera motions (e.g. nature scenes) might use fixed or model-native strategy. Story-driven content with clear scene/shot breaks benefits from shot-driven or keyframe-driven planning. Dialogue-heavy or complex action scenes may do better with adaptive splits at semantic boundaries. The framework’s config (as in YAML) should allow the user or an automated planner to pick the strategy (and possibly switch mid-video if the scene changes). Research like VideoGen-of-Thought effectively uses a “story-driven” strategy with shot planning tokens, while FlowLong uses a model-native approach with overlap. We recommend making these strategies pluggable so experiments can determine which yields best quality for each video class.  
+
+## 21. Arbitrary-Length Output as Framework Property
+
+Crucially, **the framework itself** – not the model – must guarantee arbitrary-length video output. The user-level API should be simple: e.g. `generate_video(duration=300s)` with no mention of model limits. Internally, the framework does all segmentation and scheduling. For example: 
+```python
+generate_video(duration=5s)   # trivial single segment
+generate_video(duration=60s)  # internally split and assemble
+generate_video(duration=300s) # split into many segments
+```
+The caller (user) should never have to know that “model A only does 5 s”. This encapsulation ensures *model agnosticism*. The framework’s planner and scheduler handle querying the model capabilities, breaking the job into segments, managing continuity, and combining results. In effect: **User Intent → Video IR → Temporal Planner → Scenes/Shots → Generation Segments → Dependency DAG → Scheduler → Model Execution + Continuity + Evaluation/Repair → Assembly**.  This fully decouples the user’s intent from the low-level model details.  
+
+## 22. Final Architecture Recommendation
+
+**Evidence supports a hierarchical, planner-driven architecture like the one outlined above.** Both industry and academic work have converged on similar multi-stage approaches. For example, VideoGen-of-Thought uses a structured four-module pipeline (story decomposition, shot planning, segment generation, and transition smoothing) for multi-shot generation. LoViC likewise constructs a general framework that at each step conditions on all prior segments and compresses context. These approaches treat the model as a subroutine and build planning on top.  By contrast, the alternative of embedding the whole process in one shot (e.g. ShotPlan’s learnable tokens) or naively concatenating segments is either inflexible or error-prone.  FlowLong explicitly decouples the framework from the model: it is “training-free [and] model-agnostic” for extending the video horizon. This aligns exactly with our core thesis: the *framework*—not the model—manages long-range structure. Based on the literature, the recommended architecture is thus a **pipeline with separate planning and execution stages**, where the *Temporal Planner* decomposes the video and the *Continuity Engine* enforces smooth transitions, with a centralized scheduler and evaluation. This evidence-based hierarchy outperforms any single-model approach: it generalizes across models and permits arbitrary durations, whereas model-only solutions remain limited to short clips.  
+
+## 23. Critical Architectural Distinction
+
+It is essential to maintain a clean separation between four levels:
+
+- **User-Level Video:** The final creative product (e.g. a 60-second commercial). The user thinks in terms of scenes and shots.  
+- **Creative Structure (Scene/Shot):** The narrative decomposition (Scene → Shot). This is how a director or script views the video.  
+- **Model Execution (Generation Segment):** The abstraction used internally, defined by model limits (e.g. 5-second clip). This is a technical execution unit, not exposed to the user.  
+- **Physical Output (Frames):** The raw frames or video file.
+
+The framework’s API should hide the model’s fixed limits. The user asks for a 60s video (scene/shot language), and the framework translates to segments internally. For example:  
+```
+User Intent: "60-second ad"
+     ↓
+Universal Video IR: scenes/shots structure (e.g. Scene1=30s, Scene2=30s)
+     ↓
+Execution Planning: break each shot into 5s segments
+     ↓
+Model-Specific Segmentation: 12 segments of 5s
+     ↓
+Generation (with continuity across segments)
+```
+This separation ensures *model agnosticism*: the user never needs to know that “ModelA is 5s max”. All temporal management is done by the framework.
+
+## 24. Core Thesis Validation
+
+The collected research strongly **supports our core thesis**.  Every successful long-video approach treats base models as finite-duration engines and pushes the long-horizon responsibility to an external system. For instance, FlowLong describes precisely this philosophy: it is a “training-free, model-agnostic framework” that *extends* the model’s native generation horizon by handling overlap and blending. CineDance and related multi-shot works emphasize that foundation models cannot natively handle long sequences, so they focus on memory propagation and planning at a higher level. VideoGen-of-Thought and LoViC explicitly build pipelines around segments, compressing context and chaining calls. In sum, the evidence indicates that **the framework must own temporal decomposition, state management, continuity, scheduling, repair, and assembly**. No current model inherently supports unbounded length, so only a higher-level orchestrator can achieve truly arbitrary-length generation. Any alternative would either rely on unavailable data (for end-to-end long-video training) or require ad-hoc hacks. Thus we conclude that a layered framework (as outlined) is the best evidence-based architecture for universal long video generation.
+
+**Sources:** State-of-the-art papers and reports on long-form video generation, including Chen *et al.* (CineDance-1M), Jiang *et al.* (LoViC), Park *et al.* (FlowLong), Lu *et al.* (DreaMontage), Feng *et al.* (ShotPlan), Huang *et al.* (VideoGen-of-Thought), and the *Infinite-Length Video Generation* summary. Each contributes evidence on segmentation, overlap, and scheduling strategies as cited above.

@@ -1,0 +1,20 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "uvg-api"
+version = "0.1.0"
+description = "FastAPI service for Universal Video Generation"
+requires-python = ">=3.11"
+dependencies = [
+  "uvg-core",
+  "uvg-worker",
+  "fastapi>=0.115",
+  "uvicorn[standard]>=0.30",
+  "temporalio>=1.7.0",
+  "python-multipart>=0.0.9",
+]
+
+[tool.hatch.build.targets.wheel.sources]
+"src" = ""
